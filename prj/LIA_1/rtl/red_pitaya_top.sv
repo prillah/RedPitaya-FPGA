@@ -49,6 +49,13 @@ module red_pitaya_top #(
   // Pin names/constraints should already be in red_pitaya.xdc.
   input  logic [2-1:0]  adc_clk_i,  // pick out diff. pair adc_clk_i[0] and adc_clk_i[1] ({n,p})
 
+  // ADC data and control pins (source is red_pitaya.xdc)
+  // This constraint file shows it has 16 pins per channel. This is only for boards with 16-bit ADC
+  // We have a 14-bit ADC, thus we only use [15:2] (source is v0.94 top level module)
+  input logic [2-1:0] [16-1:0]  adc_dat_i,  // [channel][bit]: channel 0 = IN1, 1 = IN2
+  output logic [2-1:0]          adc_clk_o,  // ADC clk output from FPGA (unused, drive statically)
+  output logic                  adc_cdcs_o, // adc clock duty-cycle stabilizer selection pin
+
   // DAC ports matching shared root sdc/red_pitaya.xdc
   output logic [14-1:0] dac_dat_o,
   output logic          dac_wrt_o,
@@ -83,10 +90,10 @@ red_pitaya_pll pll (
     .pll_locked  (pll_locked)
   );
 
-logic dac_clk_1x, dac_clk_2x, dac_clk_2p;
+logic adc_clk, dac_clk_1x, dac_clk_2x, dac_clk_2p;
 
 // Use global clk buffer, for input buffering but also routes through dedicated low-skew global clk routing network!
-// BUFG bufg_adc_clk    (.O (adc_clk   ), .I (pll_adc_clk   ));
+BUFG bufg_adc_clk    (.O (adc_clk   ), .I (pll_adc_clk   ));
 BUFG bufg_dac_clk_1x (.O (dac_clk_1x), .I (pll_dac_clk_1x));
 BUFG bufg_dac_clk_2x (.O (dac_clk_2x), .I (pll_dac_clk_2x));
 BUFG bufg_dac_clk_2p (.O (dac_clk_2p), .I (pll_dac_clk_2p));
@@ -98,6 +105,37 @@ logic dac_rst;   // active-high
 
 always_ff @(posedge dac_clk_1x)
   dac_rst <= ~pll_locked;
+
+
+/////////////////////////////
+// ADC input handling (like in v0.94 top level)
+/////////////////////////////
+
+assign adc_clk_o = 2'b10; // disable generating the ADC clk from the fpga side
+assign adc_cdcs_o = 1'b1; // enable clk duty-cycle stabilizer of adc
+
+// capture of adc IN data, one register per pin, placed inside input pins (in xdc file have IOB TRUE)
+// xdc declares this input path false (set_false_path adc_clk -> pll_adc_clk). the original red pitaya files
+// show, that they rely on fixed pll phase and IOB placement instead of a timinig analysis. keep this the same here!
+logic [2-1:0] [14-1:0] adc_dat_raw;
+
+always_ff @(posedge adc_clk) begin
+  adc_dat_raw[0] <= adc_dat_i[0][16-1:2];
+  adc_dat_raw[1] <= adc_dat_i[1][16-1:2];
+end
+  
+// Conversion to signed twos complement
+// ADC out is offset binary -> need to invert MSB to get 2s complement
+// But ADC has an inverting amplifier, so need to invert signal back
+// -> results in keeping MSB but inverting all other bits
+// Clock register by dac_clk_1x like the rest, ok since adc and dac clk come from same pll without phase delay
+// so this is a synchronous crossing that Vivado times normally (not a clock domain crossing).
+logic signed [14-1:0] adc_a, adc_b; // IN1, IN2 in the dac_clk_1x domain
+
+always_ff @(posedge dac_clk_1x) begin
+  adc_a <= {adc_dat_raw[0][14-1], ~adc_dat_raw[0][14-2:0]};
+  adc_b <= {adc_dat_raw[1][14-1], ~adc_dat_raw[1][14-2:0]};
+end
 
 
 
