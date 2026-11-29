@@ -35,6 +35,22 @@ class Dds:
     def get_amplitude(self):
         return gain_to_amp(self.regs.read32(REG_AMP))
 
+    def configure(self, freq_hz=None, amplitude=None):
+        """Apply several settings at once, all or nothing.
+
+        Every given value is converted (and range-checked) before anything is
+        written, so an invalid value leaves the hardware completely unchanged.
+        None: leave this setting as it is.
+        """
+        writes = []
+        if freq_hz is not None:
+            writes.append((REG_FTW, freq_to_ftw(freq_hz)))      # may raise ValueError
+        if amplitude is not None:
+            writes.append((REG_AMP, amp_to_gain(amplitude)))    # may raise ValueError
+        # only reached if every conversion succeeded
+        for offset, value in writes:
+            self.regs.write32(offset, value)
+
     def status(self):
         """
         raw and converted register contents, used for printing

@@ -55,6 +55,34 @@ def test_status(dds):
     assert s["ftw"] == 0x020C49BA and s["gain"] == 0xFFFF
     assert s["amplitude"] == 1.0
 
+# --- configure(): all or nothing ---------------------------------------------
+
+def test_configure_sets_both(dds):
+    dds.configure(freq_hz=1e6, amplitude=0.5)
+    assert dds.regs.writes == [(REG_FTW, 0x020C49BA), (REG_AMP, 0x8000)]
+
+
+def test_configure_none_leaves_setting_alone(dds):
+    dds.configure(amplitude=1.0)
+    assert dds.regs.writes == [(REG_AMP, 0xFFFF)]
+
+
+@pytest.mark.parametrize("freq, amp", [
+    (1e6, 1.5),        # valid frequency, invalid amplitude
+    (100e6, 0.5),      # invalid frequency, valid amplitude
+])
+def test_configure_invalid_writes_nothing(dds, freq, amp):
+    """The point of configure(): one bad value means NO write at all."""
+    with pytest.raises(ValueError):
+        dds.configure(freq_hz=freq, amplitude=amp)
+    assert dds.regs.writes == []
+
+
+def test_configure_zero_is_a_value(dds):
+    """0 Hz (DC) and amplitude 0 (off) are valid settings, not 'not given'."""
+    dds.configure(freq_hz=0.0, amplitude=0.0)
+    assert dds.regs.writes == [(REG_FTW, 0), (REG_AMP, 0)]
+
 
 
 

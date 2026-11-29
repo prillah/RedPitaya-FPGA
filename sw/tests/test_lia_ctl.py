@@ -61,3 +61,39 @@ def test_no_root_acc_gives_clean_err(monkeypatch, capsys):
     assert main(["--freq", "1M"]) == 1
     assert "run as root" in capsys.readouterr().err
     
+def test_rejected_command_changes_nothing(monkeypatch, capsys):
+    """'--freq 1M --amp 1.5' must not change the frequency either.
+    hand main() a fake register file we keep a reference to, then can
+    inspect afterwards what (if anything) was written to it."""
+    from lia.registers import FakeRegisters
+    regs = FakeRegisters()
+    monkeypatch.setattr(lia_ctl, "open_registers", lambda fake: regs)
+    assert main(["--freq", "1M", "--amp", "1.5"]) == 1
+    assert regs.writes == []
+    assert "error:" in capsys.readouterr().err
+
+### adc readout ###
+
+def test_adc_option(monkeypatch, capsys):
+    from lia.registers import FakeRegisters
+    regs = FakeRegisters()
+    regs.adc_a, regs.adc_b = 1234, -567
+    monkeypatch.setattr(lia_ctl, "open_registers", lambda fake: regs)
+    assert main(["--adc"]) == 0
+    out = capsys.readouterr().out
+    assert "IN1    1234.00" in out and "IN2    -567.00" in out and "mean of 1" in out
+
+    
+def test_adc_average(monkeypatch, capsys):
+    from lia.registers import FakeRegisters
+    regs = FakeRegisters()
+    regs.adc_a = 100
+    monkeypatch.setattr(lia_ctl, "open_registers", lambda fake: regs)
+    assert main(["--adc", "50"]) == 0
+    assert "mean of 50" in capsys.readouterr().out
+
+
+def test_adc_rejects_zero(capsys):
+    assert main(["--fake", "--adc", "0"]) == 1
+    assert "error:" in capsys.readouterr().err
+    

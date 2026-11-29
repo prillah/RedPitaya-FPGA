@@ -4,7 +4,8 @@ File to access lia_axil_regs registers using a python script
 Rgeister map (these are the offsets from base address BASE_ADDR, see lia.axil.regs.v):
     0x00 FTW 32 bit, read and write
     0x04 AMP 16 bit, read and write (the upper 16 bits read as 0)
-    0x08, 0x0C are unused, read 0 and writes are ignored
+    0x0C ADC read only, IN2 is 31:16 bits (sign extended 14 bit ADC data) and IN1 is 15:0
+    0x08,  unused, read 0 and writes are ignored
 
 Slave only decodes offset bits [3:2], so map repeats every 16 bytes
 
@@ -21,6 +22,7 @@ MAP_SIZE = 0x1000           # address range :assign_bd_address -range: 4 KB (sho
 
 REG_FTW = 0x00
 REG_AMP = 0x04
+REG_ADC = 0x0C
 
 U32_MAX = 0xFFFF_FFFF
 
@@ -47,6 +49,8 @@ class FakeRegisters:
     def __init__(self):
         self.ftw = 0
         self.amp = 0
+        self.adc_a = 0  # simulated adc samples (inputs of hardware, not the registers!)
+        self.adc_b = 0
         self.writes = []    # log of (offset, value) pairs for tests to check what was written
 
     def write32(self, offset, value):
@@ -62,7 +66,9 @@ class FakeRegisters:
     def read32(self, offset):
         _check_access(offset)
         index = (offset >> 2) & 0b11
-        return {0: self.ftw, 1: self.amp}.get(index, 0)
+        adc_word = ((self.adc_b & 0xFFFF) << 16) | (self.adc_a & 0xFFFF)   # packed like the hardware
+        return {0: self.ftw, 1: self.amp, 3: adc_word}.get(index, 0)
+        
 
     def close(self):    # nothing to really close, so just pass/do nothing
         pass

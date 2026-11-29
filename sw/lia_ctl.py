@@ -7,6 +7,8 @@ Examples (on the board, as root, with bitstream already loaded):
     python3 lia_ctl.py --freq 1e6 --amp 0.5     set frequency and amplitude
     python3 lia_ctl.py --freq 2.5M              change only the frequency (k/M suffixes allowed)
     python3 lia_ctl.py                          just show the current settings
+    python3 lia.ctl.py--adc                     read both adc inputs at once
+    python3 lia_ctl.py --amp 0.5 --adc 1000     set and then average 1000 adc readings
 On a PC, add --fake to use a simulated register file instead of the hardware for tests
 """
 
@@ -14,6 +16,7 @@ import argparse
 import sys
 
 from lia.dds import Dds
+from lia.adc import read_adc
 from lia.registers import DevMemRegisters, FakeRegisters
 
 SUFFIXES = {"k": 1e3, "M": 1e6}
@@ -47,6 +50,8 @@ def build_parser():
     )
     parser.add_argument("--freq", type=parse_frequency, metavar="Hz", help="output frequency, e.g. 1e6, 2.5M or 100k")
     parser.add_argument("--amp", type=float, metavar="0...1", help="relative output amplitude, 0 = off, 1 = full scale")
+    parser.add_argument("--adc", type=int, nargs="?", const=1, metavar="N",
+                            help="read both ADC inputs; with N: average N readings (default 1)")
     parser.add_argument("--fake", action="store_true", help="use a simulated register file (for testing on a PC)")
     return parser
 
@@ -64,6 +69,18 @@ def format_status(status):
             f"amplitude: {status['amplitude']:14.6f}      (AMP 0x{status['gain']:04x})")
 
 
+def average_adc(regs, n):
+    """
+    Average n readings of both inputs, return (in1, in2)
+    """
+    sum1 = sum2 = 0
+    for _ in range(n):
+        in1, in2 = read_adc(regs)
+        sum1 += in1
+        sum2 += in2
+    return sum1 / n, sum2 / n
+
+
 def main(argv=None):
     """
     Runs the tool.argv=None means the it uses the real command line (sys.argv)
@@ -72,7 +89,10 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     # parse_args() reads arguments and returns a object (argparse.Namespace) with attributes args.freq, args.amp, args.fake.
     # if argv=None, then it reads real command line sys.argv[1:]. A test would pass its own list instead
-
+    if args.adc is not None and args.adc < 1:
+        print("error: --adc needs N >= 1", file=sys.stderr)
+        return 1
+    
     try:    # try opening the hardware
         regs = open_registers(args.fake)
     except PermissionError: # PermissionError is a subclass of OSError, so need to check for it first
@@ -82,22 +102,22 @@ def main(argv=None):
         print(f"error: cannot map the registers:  {e}", file=sys.stderr)
         return 1
 
-    # apply the settings
-    with regs:   # calls regs.__enter__()
+    # apply the settings  
+    with regs:  # calls regs.__enter__()
         dds = Dds(regs)
         try:
-            if args.freq is not None:
-                dds.set_frequency(args.freq)
-            if args.amp is not None:
-                dds.set_amplitude(args.amp)
+            dds.configure(freq_hz=args.freq, amplitude=args.amp)   # all or nothing
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
-        print(format_status(dds.status()))
+        print(format_status(dds.status()))   # always show what the hardware now holds
+        if args.adc is not None:
+            in1, in2 = average_adc(regs, args.adc)
+            print(f"adc:       IN1 {in1:10.2f}   IN2 {in2:10.2f}   counts (mean of {args.adc})")
     return 0
-    
 
-
+if __name__ == "__main__":
+    sys.exit(main())
 
 
 
