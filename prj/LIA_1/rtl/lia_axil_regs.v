@@ -9,7 +9,7 @@
 //   0x00    FTW   r/w     32-bit DDS tuning word        (reset 0) -> ftw_o
 //   0x04    AMP   r/w     16-bit gain, bits 15:0 used   (reset 0) -> amp_o
 //   0x08    -     r       reads 0, writes ignored
-//   0x0C    -     r       reads 0, writes ignored
+//   0x0C    ADC   r       reads adc_a and adc_b data
 //
 // The slave sees only the low C_S_AXI_ADDR_WIDTH address bits, so its 16-byte space repeats
 // inside the larger window that the interconnect assigns to it
@@ -30,6 +30,8 @@
 		// Users to add ports here
 		output wire [31:0] ftw_o,   // LIA: tuning word to the DDS (register 0)
 		output wire [15:0] amp_o,   // LIA: amplitude gain to the scaler (register 1)
+		input wire [13:0] adc_a_i,	// ADC sample IN1, signed 14 bits, S_AXI_ACLK domain (register 3, bits 15:0)
+		input wire [13:0] adc_b_i,	// ADC sample IN2, signed 14 bits, S_AXI_ACLK domain (register 3, bits 31:16)
 
 		// User ports ends
 		// Do not modify the ports beyond this line
@@ -123,7 +125,9 @@
 	//-- Number of Slave Registers 4 (only use 2 of 4 possible ones)
 	reg [C_S_AXI_DATA_WIDTH-1:0]	slv_reg0;   // LIA: FTW (offset 0x00), 32 bit
 	reg [15:0]	slv_reg1;   // LIA: AMP (offset 0x04), only 16 bit stored
-	// LIA: slv_reg2 and slv_reg3 removed (nothing at offsets 0x08 and 0x0C)
+	// LIA: slv_reg2 (nothing at offset 0x08)
+	// -> offset 0x0C reads ADC data, no need for slave register because data already stored on PL side in register 
+	//    (unlike with FTW, AMP where need place to store value on PL side st DDS can read it)
 	integer	 byte_index;
 
 	// I/O Connections assignments
@@ -292,6 +296,9 @@
 	                    case (S_AXI_ARADDR[ADDR_LSB+OPT_MEM_ADDR_BITS:ADDR_LSB])
 	                      2'h0:    axi_rdata <= slv_reg0;
 	                      2'h1:    axi_rdata <= {16'b0, slv_reg1};   // AMP zero-extended
+						  // capture both adc samples, sign extended to 16 bits from 14. IN2 in [31:16], IN1 in [15:0]
+						  // capture done at read address handshake, then both values come from the same clk cycle 
+						  2'h3:	   axi_rdata <= {{2{adc_b_i[13]}}, adc_b_i, {2{adc_a_i[13]}}, adc_a_i};
 	                      default: axi_rdata <= 0;
 	                    endcase
 	                    axi_arready <= 1'b0;                                       
