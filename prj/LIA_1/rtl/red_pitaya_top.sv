@@ -211,6 +211,8 @@ lia_axil_regs #(
 ) i_regs (
   .ftw_o          (ftw             ),
   .amp_o          (amp             ),
+  .adc_a_i        (adc_a           ), // readable at 0x0C, bits [15:0]
+  .adc_b_i        (adc_b           ), // readable at 0x0C, bits [31:16]
   .S_AXI_ACLK     (dac_clk_1x      ),
   .S_AXI_ARESETN  (lia_aresetn     ),
   .S_AXI_AWADDR   (lia_awaddr[3:0] ),
