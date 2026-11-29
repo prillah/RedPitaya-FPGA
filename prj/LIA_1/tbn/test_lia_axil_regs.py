@@ -26,7 +26,9 @@ from cocotb.triggers import FallingEdge, ReadOnly
 
 CLK_PERIOD_NS = 10
 FTW, AMP = 0x0, 0x4                      # register offsets (in bytes)
-UNUSED = (0x8, 0xC)
+UNUSED = (0x8,)
+ADC = 0xC       # read-only: IN2 sample in bits [31:16], IN1 sample in bits [15:0]
+ADC_MIN, ADC_MAX = -2**13, 2**13 - 1  # signed 14-bit range: -8192 .. 8191
 OKAY = 0b00                              # BRESP/RRESP code for "all good"
 TIMEOUT = 50                             # cycles before declare the peripheral hung
 
@@ -66,10 +68,31 @@ async def cycle(dut, drive, reset=False):
 
     await FallingEdge(dut.S_AXI_ACLK)
     dut.S_AXI_ARESETN.value = 0 if reset else 1          # active low reset
-    for name, val in {**IDLE_INPUTS, **drive}.items():   # later dict wins -> drive overrides idle ( ** unpacks a dict into the new one, when both contain the same key, the later one wins)
+    for name, val in {**IDLE_INPUTS, **HELD_INPUTS, **drive}.items():   # later dict wins -> drive overrides idle ( ** unpacks a dict into the new one, when both contain the same key, the later one wins)
         getattr(dut, name).value = val
     await ReadOnly()    # await ReadOnly() pauses coroutine until the simulator has finished all activity in current time step (let all logic paths settle before reading any values)
     return {short: to_int(getattr(dut, port).value) for short, port in OUTPUTS.items()}
+
+# Inputs that keep value from one cycle to another (unlike AXI inputs that fall back to IDLE_INPUTS)
+# cycle does apply them at every falling edge together with everything else too
+HELD_INPUTS = {}
+
+def set_adc(dut, a, b):
+    """
+    set adc sample inputs. take effect at next falling edge, just like rest
+
+    only record values here and not write them dut.adc_a_i directly. 
+    cycle() then returns them during ReadOnly phase, where one can not write a signal
+    change on falling edge, st keep tbn rule that inputs only change on the next falling edge.
+    """
+    HELD_INPUTS["adc_a_i"] = a & 0x3FFF # 2s complement masked to 14 bit
+    HELD_INPUTS["adc_b_i"] = b & 0x3FFF
+
+def pack_adc(a, b):
+    """
+    what register at 0c0C should contain. sign extend both samples to 16 bits. place IN2 in upper half.
+    """
+    return ((b & 0xFFFF) << 16) | (a & 0xFFFF)  # & 0xFFFF of a negative Python int = its 16-bit two's complement
 
 async def reset_dut(dut, n_cycles=5):
     for _ in range(n_cycles):
@@ -170,6 +193,8 @@ class RegModel:
     def __init__(self): # like hardwares reset values, start at 0
         self.ftw = 0
         self.amp = 0
+        self.adc_a = 0  # not register contents but inputs (to compare with 0x0C reads)
+        self.adc_b = 0
 
     def write(self, addr, data, strb=0xF):
         mask = sum(0xFF << (8 * i) for i in range(4) if (strb >> i) & 1)   # build byte mask from the strobe bits
@@ -186,7 +211,7 @@ class RegModel:
             self.amp = ((self.amp & ~mask) | (data & mask)) & 0xFFFF      # only 16 bits exist
 
     def read(self, addr):
-        return {0: self.ftw, 1: self.amp}.get((addr >> 2) & 0b11, 0)    # .get(key, 0) returns value of key or default 0 when key is missing
+        return {0: self.ftw, 1: self.amp, 3: pack_adc(self.adc_a, self.adc_b)}.get((addr >> 2) & 0b11, 0)    # .get(key, 0) returns value of key or default 0 when key is missing
 
     # When traffic is tested, then apply every write/read to both dut and ref model as follows
     # await axi_write(dut, addr, data, strb, ...)   # real hardware (simulated using cocotb+verilator)
@@ -205,7 +230,7 @@ async def resettest_reset_values(dut):
     await reset_dut(dut)
     s = await peek(dut)
     assert s["ftw"] == 0 and s["amp"] == 0, f"outputs not zero after reset but: {s}"
-    for addr in (FTW, AMP, *UNUSED):        # the * operator performs iterable unpacking (** is to unpack dictionaries not iterable lists)
+    for addr in (FTW, AMP, *UNUSED, ADC):        # the * operator performs iterable unpacking (** is to unpack dictionaries not iterable lists)
         data, resp = await axi_read(dut, addr)
         assert (data, resp) == (0, OKAY), f"0x{addr:X} read {data:#x}, resp {resp}"   
         # :X gives the formatting instructions for the string -> X is hexadecimal
@@ -245,7 +270,7 @@ async def test_amp_upper_half(dut):
 @cocotb.test()
 async def test_unused_addresses(dut):
     """
-    writes to upper addresses 0x08 and 0x0C must complete with no hang and OKAY, and must not touch FTW and AMP
+    writes to upper addresses 0x08 must complete with no hang and OKAY, and must not touch FTW and AMP
     """
     start_clock(dut)
     await reset_dut(dut)
@@ -370,7 +395,10 @@ async def test_random_traffic(dut):
     model = RegModel()
 
     for i in range(500):
-        addr = rng.choice((FTW, AMP, *UNUSED)) | rng.randrange(4)   # random addresses including unaligned addresses loke 0x07 from 0x4 | 3 = 0x7 for example (rng.randrange(4) gives 0, 1, 2 or 3)
+        if rng.random() < 0.1:   # now and then the ADC delivers new samples; the model must follow
+            model.adc_a, model.adc_b = rng.randint(ADC_MIN, ADC_MAX), rng.randint(ADC_MIN, ADC_MAX)
+            set_adc(dut, model.adc_a, model.adc_b)
+        addr = rng.choice((FTW, AMP, *UNUSED, ADC)) | rng.randrange(4)   # random addresses including unaligned addresses loke 0x07 from 0x4 | 3 = 0x7 for example (rng.randrange(4) gives 0, 1, 2 or 3)
         d = lambda: rng.choice((0, 0, 0, 1, 2, 5))                  # delay function, but with mostly zero delay
         if rng.random() < 0.5:  # coin flip to decide between read or write
             data, strb = rng.getrandbits(32), rng.randrange(16)
@@ -384,9 +412,59 @@ async def test_random_traffic(dut):
         assert (s["ftw"], s["amp"]) == (model.ftw, model.amp), f"txn {i}: outputs diverged"
 
 
+############################################
+### Test ADC register (0x0C)             ###
+############################################
 
+@cocotb.test()
+async def test_Adc_read(dut):
+    """
+    check that register 0x0C returns both samples, sign extended and IN2 in upper half within range limits
+    """
+    start_clock(dut)
+    await reset_dut(dut)
+    for a, b in [(1, 2), (-1, -2), (ADC_MAX, ADC_MIN), (ADC_MIN, ADC_MAX), (1234, -4321), (0, -1)]:
+        set_adc(dut, a, b)
+        data, resp = await axi_read(dut, ADC)
+        assert (data, resp) == (pack_adc(a, b), OKAY), f"a={a}, b={b}: read {data:#010x}, expected {pack_adc(a, b):#010x}"
+        # check decode like software will do it, split upper lower 16 bits, and interpret as signed
+        lo, hi = data & 0xFFFF, data >> 16
+        assert lo - (lo >> 15) * 0x10000 == a and hi - (hi >> 15) * 0x10000 == b, "sign extension broken"
 
+@cocotb.test()
+async def test_adc_writes_ignored(dut):
+    """
+    check that 0x0C is read only. wriite completes with okay but changes nothing
+    """
+    start_clock(dut)
+    await reset_dut(dut)
+    await axi_write(dut, FTW, 0x11111111)
+    await axi_write(dut, AMP, 0x2222)
+    set_adc(dut, 100, -100)
+    assert await axi_write(dut, ADC, 0xFFFFFFFF) == OKAY
+    assert await axi_read(dut, ADC) == (pack_adc(100, -100), OKAY)
+    s = await peek(dut)
+    assert (s["ftw"], s["amp"]) == (0x11111111, 0x2222), f"write to 0x0C leaked: {s}"
 
+@cocotb.test()
+async def test_adc_value_latched_at_read(dut):
+    """
+    check that the value is captured when read address is accepted/handshake. 
+    if ADC changes while master is still holding RREADY low, master must still receive the value from moment of read
+    """
+    start_clock(dut)
+    await reset_dut(dut)
+    set_adc(dut, 10, 20)
+    for _ in range(TIMEOUT):                        # read address phase only, RREADY stays low
+        s = await cycle(dut, dict(S_AXI_ARVALID=1, S_AXI_ARADDR=ADC))
+        if s["ARREADY"]:
+            break
+    set_adc(dut, -30, -40)                          # new samples arrive while the response waits
+    for _ in range(3):
+        await cycle(dut, {})
+    s = await cycle(dut, dict(S_AXI_RREADY=1))
+    assert s["RVALID"] and s["RDATA"] == pack_adc(10, 20), (
+        f"got {s['RDATA']:#010x}, expected the value at read time {pack_adc(10, 20):#010x}")
 
 
 
