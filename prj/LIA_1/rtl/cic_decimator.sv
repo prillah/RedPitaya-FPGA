@@ -20,6 +20,8 @@
 //
 //  Reset is synchronous and active high (like for DDS) -> it clears all states such that filter starts from all zero history
 //
+// latency is i think now 517 cycles: 3 for integrator regs, 2 × 256 = 512 cycles, because comb 2 and comb 3 each take the 
+//      previous stages result from one decimation period earlier, 2 cycles for decim_d and the output register.
 
 
 module cic_decimator #(
