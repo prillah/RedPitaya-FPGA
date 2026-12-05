@@ -8,4 +8,4 @@ Start Address      0x00000000
 End Address        0x000FFFFF
 
 Addr1         Addr2         Date                    File(s)
-0x00000000    0x0009DE4F    Nov  1 17:05:04 2026    out/red_pitaya.bit
+0x00000000    0x000AFBD3    Nov 29 19:35:53 2026    out/red_pitaya.bit
