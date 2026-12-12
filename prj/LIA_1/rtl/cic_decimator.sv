@@ -70,7 +70,7 @@ for (genvar i=1; i<= N; i++) begin: g_integ
 
     assign sum = integ[i] + integ_in;   // adder part
 
-    always_ff @(posedge clk) begin:     // registers of pipeline and z^-1 operation/delay
+    always_ff @(posedge clk) begin     // registers of pipeline and z^-1 operation/delay
         if (rst) begin
             integ[i] <= '0;
         end else begin
