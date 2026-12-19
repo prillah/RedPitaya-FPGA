@@ -16,7 +16,7 @@
 //
 // Read order for a consistent sample: X first, then Y and COUNT (in any order).
 //
-// The slave sees only the low C_S_AXI_ADDR_WIDTH address bits, so its 16-byte space repeats
+// The slave sees only the low C_S_AXI_ADDR_WIDTH address bits, so its 32-byte space repeats
 // inside the larger window that the interconnect assigns to it
 
 	module lia_axil_regs #
@@ -29,7 +29,7 @@
 		// Width of S_AXI data bus
 		parameter integer C_S_AXI_DATA_WIDTH	= 32,
 		// Width of S_AXI address bus
-		parameter integer C_S_AXI_ADDR_WIDTH	= 4
+		parameter integer C_S_AXI_ADDR_WIDTH	= 5
 	)
 	(
 		// Users to add ports here
@@ -125,7 +125,7 @@
 	// ADDR_LSB = 3 for 64 bits (n downto 3)
 	localparam integer ADDR_LSB = (C_S_AXI_DATA_WIDTH/32) + 1;
     // byte addresses are 0000 (0x00), 0100 (0x04), 1000 (0x08), so 2 lowest bits always 0
-	localparam integer OPT_MEM_ADDR_BITS = 1;
+	localparam integer OPT_MEM_ADDR_BITS = 2;
     // combined address slicing will be [ADDR_LSB + OPT_MEM_ADDR_BITS : ADDR_LSB]
 	//----------------------------------------------
 	//-- Signals for user logic register space example
@@ -251,14 +251,14 @@
 	        // and S_AXI_AWVALID may already belong to the NEXT transaction, so decide by state instead.
 	        case ( (state_write == Wdata) ? axi_awaddr[ADDR_LSB+OPT_MEM_ADDR_BITS:ADDR_LSB]
 	                                      : S_AXI_AWADDR[ADDR_LSB+OPT_MEM_ADDR_BITS:ADDR_LSB] )
-	          2'h0:
+	          3'h0:
 	            for ( byte_index = 0; byte_index <= (C_S_AXI_DATA_WIDTH/8)-1; byte_index = byte_index+1 )
 	              if ( S_AXI_WSTRB[byte_index] == 1 ) begin
 	                // Respective byte enables are asserted as per write strobes 
 	                // Slave register 0
 	                slv_reg0[(byte_index*8) +: 8] <= S_AXI_WDATA[(byte_index*8) +: 8];
 	              end  
-	          2'h1:
+	          3'h1:
 	            for ( byte_index = 0; byte_index <= 1; byte_index = byte_index+1 )   // LIA: 16-bit register, two bytes
 	              if ( S_AXI_WSTRB[byte_index] == 1 ) begin
 	                // Respective byte enables are asserted as per write strobes 
@@ -282,7 +282,9 @@
 	         //asserting initial values to all 0's during reset                                       
 	         axi_arready <= 1'b0;                                       
 	         axi_rvalid <= 1'b0;                                       
-	         axi_rresp <= 2'b00;   // LIA: was 1'b0 (width mismatch, axi_rresp is 2 bits)                                       
+	         axi_rresp <= 2'b00;   // LIA: was 1'b0 (width mismatch, axi_rresp is 2 bits)    
+			 y_hold <= 0;          // LIA
+	         count_hold <= 0;        // LIA                                              
 	         state_read <= Idle;                                       
 	        end                                       
 	      else                                       
@@ -316,10 +318,10 @@
 						  3'h4:	begin
 	                                 axi_rdata <= res_x_i;
 	                                 y_hold    <= res_y_i;
-	                                 cnt_hold  <= res_cnt_i;
+	                                 count_hold  <= res_cnt_i;
 	                            end
 						  3'h5: 	axi_rdata <= y_hold;
-	                      3'h6:    	axi_rdata <= cnt_hold;
+	                      3'h6:    	axi_rdata <= count_hold;
 	                      default: axi_rdata <= 0;
 	                    endcase
 	                    axi_arready <= 1'b0;                                       

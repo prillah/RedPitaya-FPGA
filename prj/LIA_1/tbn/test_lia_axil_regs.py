@@ -3,7 +3,9 @@
 # cocotb testbench for the AXI4-Lite register slave (adapted from the Vivado template).
 #   0x00  FTW  32-bit, read/write        -> ftw_o
 #   0x04  AMP  16-bit, read/write        -> amp_o
-#   0x08, 0x0C: read as 0, writes ignored
+#   0x08, 0x1C: read as 0, writes ignored
+#   0x0C  ADC  read-only, both ADC samples
+#   0x10  X, 0x14 Y, 0x18 COUNT: read-only demodulator result; reading X latches Y and COUNT
 #
 # Timing convention used everywhere in this file:
 #   - The DUT's ffs update on the rising edge.
@@ -26,9 +28,10 @@ from cocotb.triggers import FallingEdge, ReadOnly
 
 CLK_PERIOD_NS = 10
 FTW, AMP = 0x0, 0x4                      # register offsets (in bytes)
-UNUSED = (0x8,)
-ADC = 0xC       # read-only: IN2 sample in bits [31:16], IN1 sample in bits [15:0]
-ADC_MIN, ADC_MAX = -2**13, 2**13 - 1  # signed 14-bit range: -8192 .. 8191
+UNUSED = (0x8, 0x1C)                     # 0x0C is the ADC register, 0x10..0x18 the result
+ADC = 0xC                                # read-only: IN2 sample in bits [31:16], IN1 sample in bits [15:0]
+RES_X, RES_Y, RES_COUNT = 0x10, 0x14, 0x18   # read-only; reading X latches Y and COUNT
+ADC_MIN, ADC_MAX = -2**13, 2**13 - 1     # signed 14-bit range: -8192 .. 8191
 OKAY = 0b00                              # BRESP/RRESP code for "all good"
 TIMEOUT = 50                             # cycles before declare the peripheral hung
 
@@ -73,28 +76,38 @@ async def cycle(dut, drive, reset=False):
     await ReadOnly()    # await ReadOnly() pauses coroutine until the simulator has finished all activity in current time step (let all logic paths settle before reading any values)
     return {short: to_int(getattr(dut, port).value) for short, port in OUTPUTS.items()}
 
-# Inputs that keep value from one cycle to another (unlike AXI inputs that fall back to IDLE_INPUTS)
-# cycle does apply them at every falling edge together with everything else too
+# Inputs that keep their value from cycle to cycle (unlike the AXI inputs, which fall back to IDLE_INPUTS).
+# cycle() applies them at every falling edge, together with everything else.
 HELD_INPUTS = {}
 
-def set_adc(dut, a, b):
-    """
-    set adc sample inputs. take effect at next falling edge, just like rest
 
-    only record values here and not write them dut.adc_a_i directly. 
-    cycle() then returns them during ReadOnly phase, where one can not write a signal
-    change on falling edge, st keep tbn rule that inputs only change on the next falling edge.
+def set_adc(dut, a, b):
+    """Set the two ADC sample inputs (signed 14-bit); they take effect at the next falling edge.
+
+    We only record the values here instead of writing dut.adc_a_i directly: cycle() returns
+    during the ReadOnly phase, where writing a signal is not allowed. cycle() applies them
+    at the next falling edge, keeping the testbench's rule: inputs change only on falling edges.
     """
-    HELD_INPUTS["adc_a_i"] = a & 0x3FFF # 2s complement masked to 14 bit
+    HELD_INPUTS["adc_a_i"] = a & 0x3FFF  # two's complement: mask to 14 bits, like for din in test_amp_scale
     HELD_INPUTS["adc_b_i"] = b & 0x3FFF
 
+
+def set_result(dut, x, y, count):
+    """Set the demodulator result inputs (x, y signed 32 bit, count unsigned 32 bit), applied at the
+    next falling edge like set_adc()."""
+    HELD_INPUTS["res_x_i"] = x & 0xFFFFFFFF
+    HELD_INPUTS["res_y_i"] = y & 0xFFFFFFFF
+    HELD_INPUTS["res_cnt_i"] = count & 0xFFFFFFFF
+
+
 def pack_adc(a, b):
-    """
-    what register at 0c0C should contain. sign extend both samples to 16 bits. place IN2 in upper half.
-    """
-    return ((b & 0xFFFF) << 16) | (a & 0xFFFF)  # & 0xFFFF of a negative Python int = its 16-bit two's complement
+    """What register 0x0C must contain: both samples sign-extended to 16 bits, IN2 in the upper half."""
+    return ((b & 0xFFFF) << 16) | (a & 0xFFFF)   # & 0xFFFF of a negative Python int = its 16-bit two's complement
+
 
 async def reset_dut(dut, n_cycles=5):
+    set_adc(dut, 0, 0)
+    set_result(dut, 0, 0, 0)
     for _ in range(n_cycles):
         await cycle(dut, {}, reset=True)
     await cycle(dut, {})          # slave spends one cycle in state Idle before raising AW/W/ARREADY
@@ -193,8 +206,11 @@ class RegModel:
     def __init__(self): # like hardwares reset values, start at 0
         self.ftw = 0
         self.amp = 0
-        self.adc_a = 0  # not register contents but inputs (to compare with 0x0C reads)
+        self.adc_a = 0  # not register contents but inputs: the model must know them to predict reads of 0x0C
         self.adc_b = 0
+        self.res = (0, 0, 0)       # demodulator inputs (x, y, count), as 32-bit unsigned words
+        self.y_hold = 0            # registers inside the slave: Y and COUNT latched by the last X read
+        self.cnt_hold = 0
 
     def write(self, addr, data, strb=0xF):
         mask = sum(0xFF << (8 * i) for i in range(4) if (strb >> i) & 1)   # build byte mask from the strobe bits
@@ -202,7 +218,7 @@ class RegModel:
         # 0xFF << (8 * i) is a byte of ones placed at lane i
         # this generator expression produces one such byte for each enabled lane and sum combines them 
         # since the lanes never overlap, adding is the same as OR operation
-        idx = (addr >> 2) & 0b11                                           # bits [3:2] select register (mirrors axi_awaddr[ADDR_LSB+OPT_MEM_ADDR_BITS:ADDR_LSB] in Verilog)
+        idx = (addr >> 2) & 0b111                                          # bits [4:2] select register (mirrors axi_awaddr[ADDR_LSB+OPT_MEM_ADDR_BITS:ADDR_LSB] in Verilog)
         if idx == 0:
             self.ftw = (self.ftw & ~mask & 0xFFFFFFFF) | (data & mask)    # merge old and new data using mask
             # self.ftw & ~mask keeps old data in the lanes that were not enabled
@@ -211,7 +227,11 @@ class RegModel:
             self.amp = ((self.amp & ~mask) | (data & mask)) & 0xFFFF      # only 16 bits exist
 
     def read(self, addr):
-        return {0: self.ftw, 1: self.amp, 3: pack_adc(self.adc_a, self.adc_b)}.get((addr >> 2) & 0b11, 0)    # .get(key, 0) returns value of key or default 0 when key is missing
+        idx = (addr >> 2) & 0b111
+        if idx == 4:                                   # reading X latches Y and COUNT
+            self.y_hold, self.cnt_hold = self.res[1], self.res[2]
+        return {0: self.ftw, 1: self.amp, 3: pack_adc(self.adc_a, self.adc_b),
+                4: self.res[0], 5: self.y_hold, 6: self.cnt_hold}.get(idx, 0)    # .get(key, 0) returns value of key or default 0 when key is missing
 
     # When traffic is tested, then apply every write/read to both dut and ref model as follows
     # await axi_write(dut, addr, data, strb, ...)   # real hardware (simulated using cocotb+verilator)
@@ -230,7 +250,7 @@ async def resettest_reset_values(dut):
     await reset_dut(dut)
     s = await peek(dut)
     assert s["ftw"] == 0 and s["amp"] == 0, f"outputs not zero after reset but: {s}"
-    for addr in (FTW, AMP, *UNUSED, ADC):        # the * operator performs iterable unpacking (** is to unpack dictionaries not iterable lists)
+    for addr in (FTW, AMP, *UNUSED, ADC, RES_X, RES_Y, RES_COUNT):   # ADC inputs are 0 after reset_dut, so 0x0C reads 0 too; the * operator performs iterable unpacking (** is to unpack dictionaries not iterable lists)
         data, resp = await axi_read(dut, addr)
         assert (data, resp) == (0, OKAY), f"0x{addr:X} read {data:#x}, resp {resp}"   
         # :X gives the formatting instructions for the string -> X is hexadecimal
@@ -270,7 +290,7 @@ async def test_amp_upper_half(dut):
 @cocotb.test()
 async def test_unused_addresses(dut):
     """
-    writes to upper addresses 0x08 must complete with no hang and OKAY, and must not touch FTW and AMP
+    writes to upper addresses 0x08 and 0x0C must complete with no hang and OKAY, and must not touch FTW and AMP
     """
     start_clock(dut)
     await reset_dut(dut)
@@ -398,7 +418,10 @@ async def test_random_traffic(dut):
         if rng.random() < 0.1:   # now and then the ADC delivers new samples; the model must follow
             model.adc_a, model.adc_b = rng.randint(ADC_MIN, ADC_MAX), rng.randint(ADC_MIN, ADC_MAX)
             set_adc(dut, model.adc_a, model.adc_b)
-        addr = rng.choice((FTW, AMP, *UNUSED, ADC)) | rng.randrange(4)   # random addresses including unaligned addresses loke 0x07 from 0x4 | 3 = 0x7 for example (rng.randrange(4) gives 0, 1, 2 or 3)
+        if rng.random() < 0.1:   # and the demodulator delivers a new result
+            model.res = tuple(rng.getrandbits(32) for _ in range(3))
+            set_result(dut, *model.res)
+        addr = rng.choice((FTW, AMP, *UNUSED, ADC, RES_X, RES_Y, RES_COUNT)) | rng.randrange(4)   # random addresses including unaligned addresses loke 0x07 from 0x4 | 3 = 0x7 for example (rng.randrange(4) gives 0, 1, 2 or 3)
         d = lambda: rng.choice((0, 0, 0, 1, 2, 5))                  # delay function, but with mostly zero delay
         if rng.random() < 0.5:  # coin flip to decide between read or write
             data, strb = rng.getrandbits(32), rng.randrange(16)
@@ -412,30 +435,27 @@ async def test_random_traffic(dut):
         assert (s["ftw"], s["amp"]) == (model.ftw, model.amp), f"txn {i}: outputs diverged"
 
 
-############################################
-### Test ADC register (0x0C)             ###
-############################################
+###########################################
+### ADC register (0x0C)                 ###
+###########################################
 
 @cocotb.test()
-async def test_Adc_read(dut):
-    """
-    check that register 0x0C returns both samples, sign extended and IN2 in upper half within range limits
-    """
+async def test_adc_read(dut):
+    """Register 0x0C returns both samples, sign-extended, IN2 in the upper half; includes the range limits."""
     start_clock(dut)
     await reset_dut(dut)
     for a, b in [(1, 2), (-1, -2), (ADC_MAX, ADC_MIN), (ADC_MIN, ADC_MAX), (1234, -4321), (0, -1)]:
         set_adc(dut, a, b)
         data, resp = await axi_read(dut, ADC)
         assert (data, resp) == (pack_adc(a, b), OKAY), f"a={a}, b={b}: read {data:#010x}, expected {pack_adc(a, b):#010x}"
-        # check decode like software will do it, split upper lower 16 bits, and interpret as signed
+        # decode like the software will: lower/upper 16 bits, interpreted as signed
         lo, hi = data & 0xFFFF, data >> 16
         assert lo - (lo >> 15) * 0x10000 == a and hi - (hi >> 15) * 0x10000 == b, "sign extension broken"
 
+
 @cocotb.test()
 async def test_adc_writes_ignored(dut):
-    """
-    check that 0x0C is read only. wriite completes with okay but changes nothing
-    """
+    """0x0C is read-only: a write completes with OKAY and changes nothing (including FTW and AMP)."""
     start_clock(dut)
     await reset_dut(dut)
     await axi_write(dut, FTW, 0x11111111)
@@ -446,12 +466,11 @@ async def test_adc_writes_ignored(dut):
     s = await peek(dut)
     assert (s["ftw"], s["amp"]) == (0x11111111, 0x2222), f"write to 0x0C leaked: {s}"
 
+
 @cocotb.test()
 async def test_adc_value_latched_at_read(dut):
-    """
-    check that the value is captured when read address is accepted/handshake. 
-    if ADC changes while master is still holding RREADY low, master must still receive the value from moment of read
-    """
+    """The value is captured when the read address is accepted. If the ADC changes while the master
+    is still holding RREADY low, the master must still receive the value from the moment of the read."""
     start_clock(dut)
     await reset_dut(dut)
     set_adc(dut, 10, 20)
@@ -467,10 +486,64 @@ async def test_adc_value_latched_at_read(dut):
         f"got {s['RDATA']:#010x}, expected the value at read time {pack_adc(10, 20):#010x}")
 
 
+###########################################
+### Result registers (0x10 .. 0x18)     ###
+###########################################
+
+@cocotb.test()
+async def test_result_read(dut):
+    """X, Y, COUNT read back as given, including negative values and the extremes."""
+    start_clock(dut)
+    await reset_dut(dut)
+    for x, y, count in [(1, 2, 3), (-1, -2, 0xFFFFFFFF), (2**31 - 1, -2**31, 12345),
+                        (-123456789, 987654321, 0)]:
+        set_result(dut, x, y, count)
+        assert await axi_read(dut, RES_X) == (x & 0xFFFFFFFF, OKAY)
+        assert await axi_read(dut, RES_Y) == (y & 0xFFFFFFFF, OKAY)
+        assert await axi_read(dut, RES_COUNT) == (count, OKAY)
 
 
+@cocotb.test()
+async def test_result_latched_by_x_read(dut):
+    """Y and COUNT come from the instant X was read, even if the demodulator has moved on since,
+    and they keep that value for any number of reads until the next X read."""
+    start_clock(dut)
+    await reset_dut(dut)
+    set_result(dut, 100, 200, 7)
+    assert await axi_read(dut, RES_X) == (100, OKAY)
+    set_result(dut, -300, -400, 8)                    # new sample arrives after the X read
+    for _ in range(3):
+        await cycle(dut, {})
+    for _ in range(2):                                # repeated reads: still the latched values
+        assert await axi_read(dut, RES_Y) == (200, OKAY), "Y not from the X-read instant"
+        assert await axi_read(dut, RES_COUNT) == (7, OKAY), "COUNT not from the X-read instant"
+    assert await axi_read(dut, RES_X) == (-300 & 0xFFFFFFFF, OKAY)   # next X read latches the new set
+    assert await axi_read(dut, RES_Y) == (-400 & 0xFFFFFFFF, OKAY)
+    assert await axi_read(dut, RES_COUNT) == (8, OKAY)
 
 
+@cocotb.test()
+async def test_result_y_without_x_read(dut):
+    """Y and COUNT show only what an X read latched: before the first X read they read 0."""
+    start_clock(dut)
+    await reset_dut(dut)
+    set_result(dut, 5, 6, 9)
+    assert await axi_read(dut, RES_Y) == (0, OKAY)
+    assert await axi_read(dut, RES_COUNT) == (0, OKAY)
 
 
-
+@cocotb.test()
+async def test_result_writes_ignored(dut):
+    """The result registers are read-only: writes complete with OKAY and change nothing."""
+    start_clock(dut)
+    await reset_dut(dut)
+    await axi_write(dut, FTW, 0x11111111)
+    await axi_write(dut, AMP, 0x2222)
+    set_result(dut, 1, 2, 3)
+    for addr in (RES_X, RES_Y, RES_COUNT):
+        assert await axi_write(dut, addr, 0xFFFFFFFF) == OKAY
+    assert await axi_read(dut, RES_X) == (1, OKAY)
+    assert await axi_read(dut, RES_Y) == (2, OKAY)
+    assert await axi_read(dut, RES_COUNT) == (3, OKAY)
+    s = await peek(dut)
+    assert (s["ftw"], s["amp"]) == (0x11111111, 0x2222), f"write to a result register leaked: {s}"
