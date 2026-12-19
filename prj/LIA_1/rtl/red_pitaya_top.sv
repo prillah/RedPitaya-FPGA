@@ -204,6 +204,9 @@ system system_i
 // declare ftw and amp regs and conenct through our PL side axi slave module (connect to smart connect master interface)
 logic [PHASE_WIDTH-1:0] ftw;  // from register 0x00
 logic [16-1:0]          amp;  // from register 0x04
+// demodulator result (lia_demod below), readable at 0x10 (X), 0x14 (Y), 0x18 (COUNT)
+logic signed [32-1:0] rex_x, res_y;
+logic [32-1:0] res_count;
 
 lia_axil_regs #(
   .C_S_AXI_DATA_WIDTH (32),
@@ -213,6 +216,9 @@ lia_axil_regs #(
   .amp_o          (amp             ),
   .adc_a_i        (adc_a           ), // readable at 0x0C, bits [15:0]
   .adc_b_i        (adc_b           ), // readable at 0x0C, bits [31:16]
+  .res_x_i        (res_x           ), // readable at 0x10, reading it latches Y and COUNT
+  .res_y_i        (res_y           ), // readable at 0x14
+  .res_cnt_i      (res_count       ), // readable at 0x18
   .S_AXI_ACLK     (dac_clk_1x      ),
   .S_AXI_ARESETN  (lia_aresetn     ),
   .S_AXI_AWADDR   (lia_awaddr[3:0] ),
@@ -262,6 +268,38 @@ dds_cordic #(
     .sin_o  (dds_sin    ),
     .cos_o  (dds_cos    )
 );
+
+/////////////////////////////
+// LIA Demodulator  (IN1 ADC channel)
+/////////////////////////////
+// need to put it before amp scaling and such, since need dds out unscaled
+// IN1 x reference -> CIC -> result registers
+// Reset if PLL is not locked, or the ps triggered a reset
+// Have a fixed delay of adc capture and DDS to DAC so only add a constant phase offset
+// -> can be calibrated in software if needed
+
+logic demod_rst;
+
+always_ff @(posedge clk) begin
+  demod_rst <= dac_rst | ~lia_aresetn;
+end
+
+
+lia_demod #(.DATA_W(14), .OUT_WIDTH(32), .LOG2_R(8), .N(3)) i_demod (
+  .clk(clk),
+  .reset(demod_rst),
+  .adc(adc_a),  // IN1
+  .cos_ref(dds_cos),
+  .sin_ref(dds_sin),
+  .x_o(res_x),
+  .y_o(res_y),
+  .count_o(res_count),
+  .valid_o()    // not needed, for software use COUNT to detect new values
+);
+
+/////////////////////////////
+// DAC/Output signals
+/////////////////////////////
 
 // Convert from 2s complement (DDS output) to straight binary of DAC (signed-to-unsigned) + negative-slope conversion (due to inversion at opamp)
 logic [14-1:0] dac_dat_a, dac_dat_b;

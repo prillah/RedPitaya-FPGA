@@ -37,6 +37,9 @@
 		output wire [15:0] amp_o,   // LIA: amplitude gain to the scaler (register 1)
 		input wire [13:0] adc_a_i,	// ADC sample IN1, signed 14 bits, S_AXI_ACLK domain (register 3, bits 15:0)
 		input wire [13:0] adc_b_i,	// ADC sample IN2, signed 14 bits, S_AXI_ACLK domain (register 3, bits 31:16)
+		input wire [31:0] res_x_i,	// demodulator X     (register 4)
+		input wire [31:0] res_y_i,	// demodulator Y    (register 5) -> same sample as res_x_i
+		input wire [31:0] res_cnt_i,// demodulator counter COUNT     (register 6) -> same sample as res_x_i
 
 		// User ports ends
 		// Do not modify the ports beyond this line
