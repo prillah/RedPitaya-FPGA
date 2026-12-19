@@ -23,7 +23,7 @@
 module lia_demod #(
     parameter int DATA_W = 14,
     parameter int OUT_W = 32,
-    parameter in LOG2_R = 8,
+    parameter int LOG2_R = 8,
     parameter int N = 3
 ) (
     input logic clk,

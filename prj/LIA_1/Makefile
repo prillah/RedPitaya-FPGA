@@ -14,16 +14,16 @@ export PYTHONPATH := $(PWD)/tbn:$(PYTHONPATH)
 # For a design spanning multiple files, just add more lines:
 #   VERILOG_SOURCES += $(PWD)/hdl/nco.sv
 # VERILOG_SOURCES += $(PWD)/rtl/dds_cordic.sv
-VERILOG_SOURCES += $(PWD)/rtl/cic_decimator.sv
+VERILOG_SOURCES += $(PWD)/rtl/lia_demod.sv
 
 # The module cocotb attaches its `dut` object to. Must match a module
 # name inside your .sv file(s).
-COCOTB_TOPLEVEL = cic_decimator
+COCOTB_TOPLEVEL = lia_demod
 
 # The Python file(s) containing your @cocotb.test() functions, without
 # the .py extension. Comma-separate for more than one:
 # cocotb runs every @cocotb.test() function found across all of them.
-COCOTB_TEST_MODULES = test_cic_decimator
+COCOTB_TEST_MODULES = test_lia_demod
 
 # for a dump.vcd waveform viewable in GTKWave.
 EXTRA_ARGS += --trace --trace-structs
