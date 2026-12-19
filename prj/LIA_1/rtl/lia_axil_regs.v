@@ -10,6 +10,11 @@
 //   0x04    AMP   r/w     16-bit gain, bits 15:0 used   (reset 0) -> amp_o
 //   0x08    -     r       reads 0, writes ignored
 //   0x0C    ADC   r       reads adc_a and adc_b data
+//	 0x10    X     r       demodulator output X, signed 32 bit. Reading X also latches Y and count -> then y and count read afterwards come from same instant as X
+//	 0x14    Y     r       demodulator output Y
+//   0x18   COUNT  r       number of demodulator updates since reset
+//
+// Read order for a consistent sample: X first, then Y and COUNT (in any order).
 //
 // The slave sees only the low C_S_AXI_ADDR_WIDTH address bits, so its 16-byte space repeats
 // inside the larger window that the interconnect assigns to it
@@ -128,6 +133,10 @@
 	// LIA: slv_reg2 (nothing at offset 0x08)
 	// -> offset 0x0C reads ADC data, no need for slave register because data already stored on PL side in register 
 	//    (unlike with FTW, AMP where need place to store value on PL side st DDS can read it)
+
+	reg [31:0] y_hold;	// LIA: Y latched when X is read (offset 0x14)
+	reg [31:0] count_hold;	// LIA: COUNT latched when X is read (offset 0x18)
+
 	integer	 byte_index;
 
 	// I/O Connections assignments
@@ -294,11 +303,20 @@
 	                    axi_rvalid <= 1'b1;                                       
 	                    // LIA: take a snapshot of the register NOW, so RDATA cannot change while RVALID is high
 	                    case (S_AXI_ARADDR[ADDR_LSB+OPT_MEM_ADDR_BITS:ADDR_LSB])
-	                      2'h0:    axi_rdata <= slv_reg0;
-	                      2'h1:    axi_rdata <= {16'b0, slv_reg1};   // AMP zero-extended
+	                      3'h0:    axi_rdata <= slv_reg0;
+	                      3'h1:    axi_rdata <= {16'b0, slv_reg1};   // AMP zero-extended
 						  // capture both adc samples, sign extended to 16 bits from 14. IN2 in [31:16], IN1 in [15:0]
 						  // capture done at read address handshake, then both values come from the same clk cycle 
-						  2'h3:	   axi_rdata <= {{2{adc_b_i[13]}}, adc_b_i, {2{adc_a_i[13]}}, adc_a_i};
+						  3'h3:	   axi_rdata <= {{2{adc_b_i[13]}}, adc_b_i, {2{adc_a_i[13]}}, adc_a_i};
+						  // LIA: reading X also latches Y and COUNT of the same clock cycle, so the
+	                      // three values belong together even though they need three separate bus reads
+						  3'h4:	begin
+	                                 axi_rdata <= res_x_i;
+	                                 y_hold    <= res_y_i;
+	                                 cnt_hold  <= res_cnt_i;
+	                            end
+						  3'h5: 	axi_rdata <= y_hold;
+	                      3'h6:    	axi_rdata <= cnt_hold;
 	                      default: axi_rdata <= 0;
 	                    endcase
 	                    axi_arready <= 1'b0;                                       
