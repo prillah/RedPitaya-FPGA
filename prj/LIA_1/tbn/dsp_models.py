@@ -22,6 +22,13 @@ CIC_W = PROD_W + CIC_N*CIC_LOG2_R   # internal register width for unpruned CIC f
 CIC_OUT_W = 32      # width of CIC output
 CIC_SHIFT = CIC_W - CIC_OUT_W   # how many bits are dropped at the output stage -> 20
 
+# Latencies in clock cycles, from an input sample to the output register (checked against the hardware):
+MIXER_LATENCY = 2                                          # two pipeline stages (lia_mixer.sv)
+CIC_LATENCY = CIC_N + 1 + (CIC_N - 1) * CIC_R + 1          # 517, derivation in test_cic_decimator.py
+RESULT_LATENCY = 1                                         # result register in lia_demod.sv
+DEMOD_LATENCY = MIXER_LATENCY + CIC_LATENCY + RESULT_LATENCY   # 520
+
+
 def to_signed(value, bits):
     """
     interpret the lowest "bits" bits as a 2s complement number
