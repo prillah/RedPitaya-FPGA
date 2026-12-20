@@ -17,6 +17,7 @@ import sys
 
 from lia.dds import Dds
 from lia.adc import read_adc
+from lia.demod import average_xy    # single read is for now an average call with n=1
 from lia.registers import DevMemRegisters, FakeRegisters
 
 SUFFIXES = {"k": 1e3, "M": 1e6}
@@ -52,6 +53,9 @@ def build_parser():
     parser.add_argument("--amp", type=float, metavar="0...1", help="relative output amplitude, 0 = off, 1 = full scale")
     parser.add_argument("--adc", type=int, nargs="?", const=1, metavar="N",
                             help="read both ADC inputs; with N: average N readings (default 1)")
+    parser.add_argument("--xy", type=int, nargs="?", const=1, metavar="N",
+                        help="read the demodulator result X, Y (IN1 vs. the reference); "
+                             "with N: average N different results (default 1)")
     parser.add_argument("--fake", action="store_true", help="use a simulated register file (for testing on a PC)")
     return parser
 
@@ -92,6 +96,9 @@ def main(argv=None):
     if args.adc is not None and args.adc < 1:
         print("error: --adc needs N >= 1", file=sys.stderr)
         return 1
+    if args.xy is not None and args.xy < 1:
+        print("error: --xy needs N >= 1", file=sys.stderr)
+        return 1
     
     try:    # try opening the hardware
         regs = open_registers(args.fake)
@@ -114,6 +121,15 @@ def main(argv=None):
         if args.adc is not None:
             in1, in2 = average_adc(regs, args.adc)
             print(f"adc:       IN1 {in1:10.2f}   IN2 {in2:10.2f}   counts (mean of {args.adc})")
+        if args.xy is not None:
+            try:
+                r = average_xy(regs, args.xy)
+            except RuntimeError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            print(f"demod:     X {r['x']:14.1f}   Y {r['y']:14.1f}   "
+                    f"(mean of {r['n']} results, last COUNT {r['count']})\n"
+                    f"           amplitude {r['amplitude']:10.3f} counts   phase {r['phase_deg']:8.3f} deg")
     return 0
 
 if __name__ == "__main__":

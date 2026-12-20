@@ -63,16 +63,14 @@ def read_avg(regs, n):
     sum_y = 0
 
     for _ in range(n):
-        x, y, last = read_new(regs, last)
-        if first is None:
-            first = last
+        x, y, count = read_new(regs, last)
+        previous = count
         sum_x += x
         sum_y += y
 
     mean_x, mean_y = sum_x / n, sum_y / n
     amplitude, phase = to_amp_phase(mean_x, mean_y)
-    return dict(x=mean_x, y=mean_y, amplitude=amplitude, phase_deg=phase, n=n,
-                spread=count_diff(last, first) + 1)
+    return dict(x=mean_x, y=mean_y, amplitude=amplitude, phase_deg=phase, n=n, count=count)
 
 
 
