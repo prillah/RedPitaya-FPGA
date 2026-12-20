@@ -205,12 +205,12 @@ system system_i
 logic [PHASE_WIDTH-1:0] ftw;  // from register 0x00
 logic [16-1:0]          amp;  // from register 0x04
 // demodulator result (lia_demod below), readable at 0x10 (X), 0x14 (Y), 0x18 (COUNT)
-logic signed [32-1:0] rex_x, res_y;
+logic signed [32-1:0] res_x, res_y;
 logic [32-1:0] res_count;
 
 lia_axil_regs #(
   .C_S_AXI_DATA_WIDTH (32),
-  .C_S_AXI_ADDR_WIDTH (4 )  // only need lower 4 bits since smart connect already decoded whole address window
+  .C_S_AXI_ADDR_WIDTH (5 )  // only need lower 4 bits since smart connect already decoded whole address window
 ) i_regs (
   .ftw_o          (ftw             ),
   .amp_o          (amp             ),
@@ -221,7 +221,7 @@ lia_axil_regs #(
   .res_cnt_i      (res_count       ), // readable at 0x18
   .S_AXI_ACLK     (dac_clk_1x      ),
   .S_AXI_ARESETN  (lia_aresetn     ),
-  .S_AXI_AWADDR   (lia_awaddr[3:0] ),
+  .S_AXI_AWADDR   (lia_awaddr[4:0] ),
   .S_AXI_AWPROT  (3'b000           ),
   .S_AXI_AWVALID (lia_awvalid      ),
   .S_AXI_AWREADY (lia_awready      ),
@@ -232,7 +232,7 @@ lia_axil_regs #(
   .S_AXI_BRESP   (lia_bresp        ),
   .S_AXI_BVALID  (lia_bvalid       ),
   .S_AXI_BREADY  (lia_bready       ),
-  .S_AXI_ARADDR  (lia_araddr[3:0]  ),
+  .S_AXI_ARADDR  (lia_araddr[4:0]  ),
   .S_AXI_ARPROT  (3'b000           ),
   .S_AXI_ARVALID (lia_arvalid      ),
   .S_AXI_ARREADY (lia_arready      ),
@@ -280,13 +280,13 @@ dds_cordic #(
 
 logic demod_rst;
 
-always_ff @(posedge clk) begin
+always_ff @(posedge dac_clk_1x) begin
   demod_rst <= dac_rst | ~lia_aresetn;
 end
 
 
-lia_demod #(.DATA_W(14), .OUT_WIDTH(32), .LOG2_R(8), .N(3)) i_demod (
-  .clk(clk),
+lia_demod #(.DATA_W(14), .OUT_W(32), .LOG2_R(8), .N(3)) i_demod (
+  .clk(dac_clk_1x),
   .reset(demod_rst),
   .adc(adc_a),  // IN1
   .cos_ref(dds_cos),
